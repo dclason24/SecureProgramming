@@ -1,7 +1,8 @@
 import os
 import sqlite3
 import secrets
-from flask import Flask, g, render_template, session, redirect, url_for, request, flash
+import time
+from flask import Flask, abort, g, render_template, session, redirect, url_for, request, flash
 from dotenv import load_dotenv
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -186,9 +187,22 @@ def base():
 
 @app.route("/login", methods=["GET", "POST"])
 def login():
-
     if request.method == "GET":
-        return render_template("login.html")
+            lockout_until = session.get("lockoutUntil", 0)
+            remaining = max(0, int(lockout_until - time.time()))
+
+            return render_template("login.html", lockout_remaining=remaining)
+
+    if session.get("lockoutUntil", 0) > time.time():
+        remaining = int(session["lockoutUntil"] - time.time())
+        flash(f"Please wait {remaining} seconds before trying again.")
+        return redirect(url_for("login"))
+    
+    elif "lockoutUntil" in session:
+        session.pop("failedLogIn", None)
+        session.pop("lockoutUntil", None)
+
+    failedLogIn = session.get("failedLogIn", 0)
 
     username = request.form["email"]
     password = request.form["password"]
@@ -207,6 +221,9 @@ def login():
     cursor.close()
 
     if user and check_password_hash(user[2], password):
+
+        session.pop("failedLogIn", None)
+        session.pop("lockoutUntil", None)
 
         session["ID"] = user[0]
         session["username"] = user[1]
@@ -230,19 +247,30 @@ def login():
             return "Role not recognized."
 
     else:
+        failedLogIn += 1
+        session["failedLogIn"] = failedLogIn
         log_activity("loginFailed", outcome="failed")
-        return "Invalid credentials. Please try again."
+
+        if failedLogIn < 5:
+            flash(f"Invalid Credentials. {5 - failedLogIn} attempts left.")
+            return redirect(url_for("login"))
+
+        else:
+            session["lockoutUntil"] = time.time() + 300
+            flash("Too many failed login attempts. Please wait 5 minutes.")
+            return redirect(url_for("login"))
 
 
 @app.route("/admin")
 def admin():
+    if session.get("role") != "admin":
+        log_activity("accessFailed", outcome="failed")
+        flash("Access denied. You do not have permission to access this page.")
+        return abort(403)
+
     if "ID" not in session:
         log_activity("accessFailed", outcome="failed")
         return redirect(url_for("login"))
-
-    if session.get("role") != "admin":
-        log_activity("accessFailed", outcome="failed")
-        return "Access denied. You do not have permission to access this page."
 
     db = get_db()
     cursor = db.cursor()
@@ -495,6 +523,12 @@ def room3():
 
 @app.route("/log")
 def log():
+    if "ID" not in session:
+        return redirect(url_for("login"))
+    if session["role"] != "admin":
+        flash("You don't have access to open this page")
+        return redirect(url_for("login"))
+    
     log_activity("EnterLog", outcome="success")
 
     user_id = session["ID"]

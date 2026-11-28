@@ -26,7 +26,7 @@
                 {% with messages = get_flashed_messages() %}
                     {% if messages %}
                         {% for message in messages %}
-                            <p class="error-message">{{ message }}</p>
+                            <p class="error-message show">{{ message }}</p>
                         {% endfor %}
                     {% endif %}
                 {% endwith %}
@@ -37,7 +37,7 @@
             <form class="login-form" id="login" novalidate method="POST" action="{{ url_for('login') }}">
                 <div class="form-group">
                     <div class="input-wrapper">
-                        <input type="text" id="username" name="email" required autocomplete="text">
+                        <input type="text" id="username" name="email" required autocomplete="text" {% if lockout_remaining > 0 %}disabled{% endif %}>
                         <label for="username">Username</label>
                     </div>
                     <span class="error-message" id="emailError"></span>
@@ -45,7 +45,7 @@
 
                 <div class="form-group">
                     <div class="input-wrapper password-wrapper">
-                        <input type="password" id="password" name="password" required autocomplete="current-password">
+                        <input type="password" id="password" name="password" required autocomplete="current-password" {% if lockout_remaining > 0 %}disabled{% endif %}>
                         <label for="password">Password</label>
                         <button type="button" class="password-toggle" id="passwordToggle" aria-label="Toggle password visibility">
                             <span class="eye-icon"></span>
@@ -65,11 +65,17 @@
                     <a href="#" class="forgot-password">Forgot password?</a>
                 </div> -->
 
-                <button type="submit" class="login-btn">
+                <button type="submit" class="login-btn" {% if lockout_remaining > 0 %}disabled{% endif %}>
                     <span class="btn-text">Sign In</span>
                     <span class="btn-loader"></span>
                 </button>
             </form>
+            
+            {% if lockout_remaining > 0 %}
+                <p class="error-message show">
+                    Please wait {{ lockout_remaining }} seconds before trying again.
+                </p>
+            {% endif %}
 
             <div class="signup-link">
                 <p>Don't have an account? <a href="{{ url_for('createAccount') }}">Create one</a></p>
@@ -83,6 +89,6 @@
         </div>
     </div>
 
-    <script src="script.js"></script>
+    <!-- <script src="{{ url_for('static', filename='script.js') }}"></script> -->
 </body>
 </html>
