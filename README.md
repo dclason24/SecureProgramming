@@ -3,7 +3,7 @@
 1. Install Python.
 2. Install the required packages:
 
-   pip install flask python-dotenv
+   pip install flask python-dotenv cryptography
 
 3. Create a .env file in the project folder
    containing a unique SECRET_KEY.
@@ -16,7 +16,7 @@
 
    python app.py
 
-6. Open http://127.0.0.1:5000 in a browser.
+6. 6. Open https://127.0.0.1:5000 in a browser. For the local class demo, Flask generates a temporary self-signed certificate each time the gallery starts.
 
 ## Security Features
 
