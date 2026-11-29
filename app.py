@@ -188,98 +188,147 @@ def base():
 @app.route("/login", methods=["GET", "POST"])
 def login():
     if request.method == "GET":
-            lockout_until = session.get("lockoutUntil", 0)
-            remaining = max(0, int(lockout_until - time.time()))
+        return render_template("login.html", lockout_remaining=0)
 
-            return render_template("login.html", lockout_remaining=remaining)
-
-    if session.get("lockoutUntil", 0) > time.time():
-        remaining = int(session["lockoutUntil"] - time.time())
-        flash(f"Please wait {remaining} seconds before trying again.")
-        return redirect(url_for("login"))
-    
-    elif "lockoutUntil" in session:
-        session.pop("failedLogIn", None)
-        session.pop("lockoutUntil", None)
-
-    failedLogIn = session.get("failedLogIn", 0)
-
-    username = request.form["email"]
-    password = request.form["password"]
+    username = request.form.get("email", "").strip()
+    password = request.form.get("password", "")
+    now = time.time()
 
     db = get_db()
     cursor = db.cursor()
 
     cursor.execute(
-        """SELECT ID, username, password, name, role
-           FROM user
-           WHERE username=?""",
+        """
+        SELECT ID, username, password, name, role,
+               failedLogInAttempt, lockoutUntil
+        FROM user
+        WHERE username = ?
+        """,
         (username,),
     )
 
     user = cursor.fetchone()
-    cursor.close()
 
-    if user and check_password_hash(user[2], password):
+    # unknown username
+    if not user:
+        cursor.close()
+        log_activity("loginFailed", outcome="failed")
+        flash("Invalid credentials.")
+        return redirect(url_for("login"))
 
-        session.pop("failedLogIn", None)
-        session.pop("lockoutUntil", None)
+    user_id = user[0]
+    stored_username = user[1]
+    stored_password = user[2]
+    name = user[3]
+    role = user[4]
+    failed_attempts = user[5] or 0
+    lockout_until = user[6] or 0
 
-        session["ID"] = user[0]
-        session["username"] = user[1]
-        session["name"] = user[3]
-        session["role"] = user[4]
+    # check server-side lockout
+    if lockout_until > now:
+        remaining = int(lockout_until - now) + 1
+        cursor.close()
+        flash(f"This account is locked. Please wait {remaining} seconds.")
+        return redirect(url_for("login"))
 
-        if user[4] == "guest":
-            log_activity("login", outcome="success")
+    # if the lockout expired, reset the account's counters.
+    if lockout_until:
+        failed_attempts = 0
+        lockout_until = 0
+
+        cursor.execute(
+            """
+            UPDATE user
+            SET failedLogInAttempt = 0,
+                lockoutUntil = 0
+            WHERE ID = ?
+            """,
+            (user_id,),
+        )
+        db.commit()
+
+    if check_password_hash(stored_password, password):
+        # successful login - reset failed attempts and lockout.
+        cursor.execute(
+            """
+            UPDATE user
+            SET failedLogInAttempt = 0,
+                lockoutUntil = 0
+            WHERE ID = ?
+            """,
+            (user_id,),
+        )
+        db.commit()
+        cursor.close()
+
+        session["ID"] = user_id
+        session["username"] = stored_username
+        session["name"] = name
+        session["role"] = role
+
+        log_activity("login", outcome="success")
+
+        if role == "guest":
             return redirect(url_for("guest"))
-
-        elif user[4] == "employee":
-            log_activity("login", outcome="success")
+        elif role == "employee":
             return redirect(url_for("employee"))
-
-        elif user[4] == "admin":
-            log_activity("login", outcome="success")
+        elif role == "admin":
             return redirect(url_for("admin"))
-
         else:
             log_activity("unrecognizedRoleLogin", outcome="failed")
             return "Role not recognized."
 
+    # incorrect password: increment this account's failed attempts.
+    failed_attempts += 1
+
+    if failed_attempts >= 5:
+        lockout_until = now + 300  # 5 minutes
+        message = "Too many failed login attempts. Please wait 5 minutes."
     else:
-        failedLogIn += 1
-        session["failedLogIn"] = failedLogIn
-        log_activity("loginFailed", outcome="failed")
+        lockout_until = 0
+        message = f"Invalid credentials. {5 - failed_attempts} attempts left."
 
-        if failedLogIn < 5:
-            flash(f"Invalid Credentials. {5 - failedLogIn} attempts left.")
-            return redirect(url_for("login"))
+    cursor.execute(
+        """
+        UPDATE user
+        SET failedLogInAttempt = ?,
+            lockoutUntil = ?
+        WHERE ID = ?
+        """,
+        (failed_attempts, lockout_until, user_id),
+    )
+    db.commit()
+    cursor.close()
 
-        else:
-            session["lockoutUntil"] = time.time() + 300
-            flash("Too many failed login attempts. Please wait 5 minutes.")
-            return redirect(url_for("login"))
+    log_activity("loginFailed", outcome="failed")
+    flash(message)
+    return redirect(url_for("login"))
 
 
 @app.route("/admin")
 def admin():
-    if session.get("role") != "admin":
-        log_activity("accessFailed", outcome="failed")
-        flash("Access denied. You do not have permission to access this page.")
-        return abort(403)
-
     if "ID" not in session:
         log_activity("accessFailed", outcome="failed")
         return redirect(url_for("login"))
-
+    
     db = get_db()
+
+    # Only current administrators can view logs
+    admin = db.execute(
+        "SELECT role FROM user WHERE ID = ?", (session["ID"],)
+    ).fetchone()
+
+    if not admin or admin[0] != "admin":
+        log_activity("accessFailed", outcome="failed")
+        return "Access denied", 403
+
     cursor = db.cursor()
     cursor.execute("select sum(current_capacity) from rooms")
     total_capacity = cursor.fetchone()[0]
 
     log_activity("loadAdminPage")
 
-    return render_template("admin/dashboard.html", name="Admin", gallery_capacity=1)
+    return render_template("admin/dashboard.html", name="Admin", gallery_capacity=total_capacity)
 
 
 @app.route("/employee")
@@ -307,7 +356,7 @@ def employee():
     cursor.close()
 
     name = result[0]
-    return render_template("employee/dashboard.html", name=name, gallery_capacity=1)
+    return render_template("employee/dashboard.html", name=name, gallery_capacity=total_capacity)
 
 
 @app.route("/guest")
@@ -407,6 +456,7 @@ def createAccount():
 @app.route("/room1")
 def room1():
     if "ID" not in session:
+        log_activity("accessFailed", outcome="failed")
         return redirect(url_for("login"))
 
     user_id = session["ID"]
@@ -446,6 +496,7 @@ def room1():
 @app.route("/room2")
 def room2():
     if "ID" not in session:
+        log_activity("accessFailed", outcome="failed")
         return redirect(url_for("login"))
 
     user_id = session["ID"]
@@ -485,6 +536,7 @@ def room2():
 @app.route("/room3")
 def room3():
     if "ID" not in session:
+        log_activity("accessFailed", outcome="failed")
         return redirect(url_for("login"))
 
     user_id = session["ID"]
@@ -524,16 +576,24 @@ def room3():
 @app.route("/log")
 def log():
     if "ID" not in session:
+        log_activity("accessFailed", outcome="failed")
         return redirect(url_for("login"))
-    if session["role"] != "admin":
-        flash("You don't have access to open this page")
-        return redirect(url_for("login"))
+
+    db = get_db()
+
+    # Only current administrators can view logs
+    admin = db.execute(
+        "SELECT role FROM user WHERE ID = ?", (session["ID"],)
+    ).fetchone()
+
+    if not admin or admin[0] != "admin":
+        log_activity("accessFailed", outcome="failed")
+        return "Access denied", 403
     
     log_activity("EnterLog", outcome="success")
 
     user_id = session["ID"]
 
-    db = get_db()
     cursor = db.cursor()
 
     cursor.execute("select name from user where ID = ?", (user_id,))
@@ -551,6 +611,7 @@ def log():
 @app.route("/manageUsers", methods=["GET", "POST"])
 def manage_users():
     if "ID" not in session:
+        log_activity("accessFailed", outcome="failed")
         return redirect(url_for("login"))
 
     db = get_db()
@@ -561,6 +622,7 @@ def manage_users():
     ).fetchone()
 
     if not admin or admin[0] != "admin":
+        log_activity("accessFailed", outcome="failed")
         return "Access denied", 403
 
     # Protect role changes from forged requests

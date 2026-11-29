@@ -37,7 +37,7 @@
             <form class="login-form" id="login" novalidate method="POST" action="{{ url_for('login') }}">
                 <div class="form-group">
                     <div class="input-wrapper">
-                        <input type="text" id="username" name="email" required autocomplete="text" {% if lockout_remaining > 0 %}disabled{% endif %}>
+                        <input type="text" id="username" name="email" required autocomplete="text">
                         <label for="username">Username</label>
                     </div>
                     <span class="error-message" id="emailError"></span>
@@ -45,7 +45,7 @@
 
                 <div class="form-group">
                     <div class="input-wrapper password-wrapper">
-                        <input type="password" id="password" name="password" required autocomplete="current-password" {% if lockout_remaining > 0 %}disabled{% endif %}>
+                        <input type="password" id="password" name="password" required autocomplete="current-password">
                         <label for="password">Password</label>
                         <button type="button" class="password-toggle" id="passwordToggle" aria-label="Toggle password visibility">
                             <span class="eye-icon"></span>
@@ -65,7 +65,7 @@
                     <a href="#" class="forgot-password">Forgot password?</a>
                 </div> -->
 
-                <button type="submit" class="login-btn" {% if lockout_remaining > 0 %}disabled{% endif %}>
+                <button type="submit" class="login-btn">
                     <span class="btn-text">Sign In</span>
                     <span class="btn-loader"></span>
                 </button>
@@ -73,7 +73,6 @@
             
             {% if lockout_remaining > 0 %}
                 <p class="error-message show">
-                    Please wait {{ lockout_remaining }} seconds before trying again.
                 </p>
             {% endif %}
 
@@ -89,6 +88,5 @@
         </div>
     </div>
 
-    <!-- <script src="{{ url_for('static', filename='script.js') }}"></script> -->
 </body>
 </html>
