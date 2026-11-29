@@ -16,7 +16,23 @@
 
    python app.py
 
-6. 6. Open https://127.0.0.1:5000 in a browser. For the local class demo, Flask generates a temporary self-signed certificate each time the gallery starts.
+6. Open https://127.0.0.1:5000 in a browser. For the local class demo, Flask generates a temporary self-signed certificate each time the gallery starts.
+
+## Run the security tests
+
+From the project folder, use the same Python environment you used to install Flask. Run:
+
+```sh
+python -m unittest -v test_access_control
+```
+
+On Windows, if you installed the packages in a project folder named `.venv`, you can run its Python directly:
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest -v test_access_control
+```
+
+The four tests cover signed-out access to the admin page, a valid guest login, wrong or empty passwords, and a login request missing the password field. They use Flask's test client, so the gallery server can stay stopped. The tests read table definitions from `SecureProgramming.db` and create a temporary database with a test account. A successful run ends with `Ran 4 tests` and `OK`.
 
 ## Security Features
 
