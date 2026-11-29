@@ -10,6 +10,8 @@ load_dotenv()
 app = Flask(__name__)
 DATABASE = "SecureProgramming.db"
 app.secret_key = os.environ.get("SECRET_KEY")
+if not (app.secret_key or "").strip():
+    raise RuntimeError("Set SECRET_KEY in the environment or the project .env file before starting the gallery.")
 app.debug = False
 
 
