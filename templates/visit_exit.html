@@ -1,0 +1,9 @@
+<script data-visit-token="{{ visit_token }}" data-exit-url="{{ exit_url }}">
+    const visitPage = document.currentScript.dataset;
+    window.addEventListener("pagehide", () => {
+        navigator.sendBeacon(visitPage.exitUrl, new URLSearchParams({visit_token: visitPage.visitToken}));
+    });
+    window.addEventListener("pageshow", (event) => {
+        if (event.persisted) window.location.reload();
+    });
+</script>

@@ -36,131 +36,112 @@ def close_connection(exception):
         db.close()
 
 
+def write_audit(db, action, outcome="success", person_id="None"):
+    db.execute(
+        """INSERT INTO audit_logs (user_id, action, outcome, ip_address, person_id)
+           VALUES (?, ?, ?, ?, ?)""",
+        (session.get("ID", 0), action, outcome, request.remote_addr, person_id),
+    )
+
+
 def log_activity(action, outcome="success", person_id="None"):
     db = get_db()
-    cursor = db.cursor()
-
-    try:
-        user_id = session.get("ID")
-
-        cursor.execute(
-            """
-            INSERT INTO audit_logs
-                (user_id, action,
-                 outcome, ip_address, person_id)
-            VALUES (?, ?, ?, ?, ?)
-        """,
-            (
-                str(user_id) if user_id is not None else 0,
-                action,
-                outcome,
-                request.remote_addr,
-                person_id,
-            ),
-        )
-
-        db.commit()
-
-    except Exception as e:
-        db.rollback()
-        print("AUDIT LOG ERROR:", repr(e))
-        raise
-
-    finally:
-        cursor.close()
+    with db:
+        write_audit(db, action, outcome, person_id)
 
 
-@app.route("/logPageExit", methods=["POST"])
-def logPageExit():
-    log_activity("leaveRoom1")
-
-    room_id = 1
-
+def visit_database():
     db = get_db()
-    cursor = db.cursor()
+    # Existing gallery databases gain this table without rebuilding rooms or audit logs.
+    db.execute("""CREATE TABLE IF NOT EXISTS gallery_visits (
+        user_id INTEGER PRIMARY KEY,
+        room_id INTEGER,
+        browser_id TEXT NOT NULL,
+        visit_token TEXT NOT NULL
+    )""")
+    return db
 
-    cursor.execute("select current_capacity FROM rooms where room_id = ?", (room_id,))
-    room_result = cursor.fetchone()
-    if room_result:
-        room_current_capacity = room_result[0]
 
-        if room_current_capacity > 0:
-            room_current_capacity -= 1
+def close_visit(db, room_id):
+    """The caller holds the write transaction and has verified the visit."""
+    db.execute("DELETE FROM gallery_visits WHERE user_id = ?", (session["ID"],))
+    if room_id is None:
+        write_audit(db, "leaveLogPage")
+    else:
+        db.execute(
+            "UPDATE rooms SET current_capacity = MAX(0, current_capacity - 1) WHERE room_id = ?",
+            (room_id,),
+        )
+        write_audit(db, f"leaveRoom{room_id}")
 
-            cursor.execute(
-                "UPDATE rooms SET current_capacity = ? WHERE room_id = ?",
-                (room_current_capacity, room_id),
+
+def open_visit(db, room_id):
+    """Record one active location per account. A refresh gets a fresh exit token."""
+    user_id = session["ID"]
+    browser_id = session.get("visit_browser")
+    if not browser_id:
+        browser_id = session["visit_browser"] = secrets.token_urlsafe(24)
+    token = secrets.token_urlsafe(32)
+    previous = db.execute(
+        "SELECT room_id FROM gallery_visits WHERE user_id = ?", (user_id,)
+    ).fetchone()
+    if previous is None or previous[0] != room_id:
+        if previous is not None:
+            close_visit(db, previous[0])
+        if room_id is None:
+            write_audit(db, "EnterLog")
+        else:
+            added = db.execute(
+                """UPDATE rooms SET current_capacity = current_capacity + 1
+                   WHERE room_id = ? AND current_capacity < max_capacity""", (room_id,)
             )
-            log_activity("subtractingFromTotal1")
-            db.commit()
-
-    cursor.close()
-
-    return "", 204
-
-
-@app.route("/logPageExit2", methods=["POST"])
-def logPageExit2():
-    log_activity("leaveRoom2")
-
-    room_id = 2
-
-    db = get_db()
-    cursor = db.cursor()
-
-    cursor.execute("select current_capacity FROM rooms where room_id = ?", (room_id,))
-    room_result = cursor.fetchone()
-    if room_result:
-        room_current_capacity = room_result[0]
-
-    if room_current_capacity > 0:
-        room_current_capacity -= 1
-
-        cursor.execute(
-            "UPDATE rooms SET current_capacity = ? WHERE room_id = ?",
-            (room_current_capacity, room_id),
-        )
-        log_activity("subtractingFromTotal2")
-        db.commit()
-
-    cursor.close()
-
-    return "", 204
+            if not added.rowcount:
+                abort(409, description="This room is full.")
+            write_audit(db, f"EnterRoom{room_id}")
+    db.execute(
+        """INSERT INTO gallery_visits (user_id, room_id, browser_id, visit_token)
+           VALUES (?, ?, ?, ?) ON CONFLICT(user_id) DO UPDATE SET
+           room_id = excluded.room_id, browser_id = excluded.browser_id,
+           visit_token = excluded.visit_token""",
+        (user_id, room_id, browser_id, token),
+    )
+    return token
 
 
-@app.route("/logPageExit3", methods=["POST"])
-def logPageExit3():
-    log_activity("leaveRoom3")
-
-    room_id = 3
-
-    db = get_db()
-    cursor = db.cursor()
-
-    cursor.execute("select current_capacity FROM rooms where room_id = ?", (room_id,))
-    room_result = cursor.fetchone()
-    if room_result:
-        room_current_capacity = room_result[0]
-
-    if room_current_capacity > 0:
-        room_current_capacity -= 1
-
-        cursor.execute(
-            "UPDATE rooms SET current_capacity = ? WHERE room_id = ?",
-            (room_current_capacity, room_id),
-        )
-        log_activity("subtractingFromTotal3")
-        db.commit()
-
-    cursor.close()
-
-    return "", 204
+def leave_current_page():
+    """Normal navigation and logout also clean up when a browser misses pagehide."""
+    if "ID" not in session or "visit_browser" not in session:
+        return
+    db = visit_database()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute(
+            "SELECT room_id FROM gallery_visits WHERE user_id = ? AND browser_id = ?",
+            (session["ID"], session["visit_browser"]),
+        ).fetchone()
+        if row is not None:
+            close_visit(db, row[0])
 
 
-@app.route("/logPageExit4", methods=["POST"])
-def logPageExit4():
-    log_activity("leaveLogPage")
-
+@app.post("/logPageExit", defaults={"room_id": 1}, endpoint="logPageExit")
+@app.post("/logPageExit2", defaults={"room_id": 2}, endpoint="logPageExit2")
+@app.post("/logPageExit3", defaults={"room_id": 3}, endpoint="logPageExit3")
+@app.post("/logPageExit4", defaults={"room_id": None}, endpoint="logPageExit4")
+def leave_visited_page(room_id):
+    if "ID" not in session:
+        abort(401)
+    token = request.form.get("visit_token")
+    if token and "visit_browser" in session:
+        db = visit_database()
+        with db:
+            db.execute("BEGIN IMMEDIATE")
+            visit = db.execute(
+                """SELECT 1 FROM gallery_visits WHERE user_id = ? AND room_id IS ?
+                   AND browser_id = ? AND visit_token = ?""",
+                (session["ID"], room_id, session["visit_browser"], token),
+            ).fetchone()
+            if visit:
+                close_visit(db, room_id)
     return "", 204
 
 
@@ -192,6 +173,8 @@ def login():
 
     username = request.form.get("email", "").strip()
     password = request.form.get("password", "")
+    if not password:
+        return "Password Empty", 400
     now = time.time()
 
     db = get_db()
@@ -261,6 +244,8 @@ def login():
         db.commit()
         cursor.close()
 
+        leave_current_page()
+        session["visit_browser"] = secrets.token_urlsafe(24)
         session["ID"] = user_id
         session["username"] = stored_username
         session["name"] = name
@@ -277,9 +262,6 @@ def login():
         else:
             log_activity("unrecognizedRoleLogin", outcome="failed")
             return "Role not recognized."
-
-    if password == "":
-        return "Password Empty", 400
 
     # incorrect password: increment this account's failed attempts.
     failed_attempts += 1
@@ -325,6 +307,7 @@ def admin():
         log_activity("accessFailed", outcome="failed")
         return "Access denied", 403
 
+    leave_current_page()
     cursor = db.cursor()
     cursor.execute("select sum(current_capacity) from rooms")
     total_capacity = cursor.fetchone()[0]
@@ -346,6 +329,7 @@ def employee():
 
     user_id = session["ID"]
 
+    leave_current_page()
     log_activity("loadEmployeePage")
 
     db = get_db()
@@ -374,6 +358,7 @@ def guest():
 
     user_id = session["ID"]
 
+    leave_current_page()
     log_activity("loadGuestPage")
 
     db = get_db()
@@ -387,7 +372,7 @@ def guest():
     cursor.close()
 
     name = result[0]
-    return render_template("guest/dashboard.html", name=name, gallery_capacity=1)
+    return render_template("guest/dashboard.html", name=name, gallery_capacity=total_capacity)
 
 
 @app.route("/unsignedIn")
@@ -401,7 +386,7 @@ def unsignedIn():
     total_capacity = cursor.fetchone()[0]
     cursor.close()
 
-    return render_template("unsignedIn/dashboard.html", gallery_capacity=1)
+    return render_template("unsignedIn/dashboard.html", gallery_capacity=total_capacity)
 
 
 @app.route("/createAccount", methods=["GET", "POST"])
@@ -456,123 +441,32 @@ def createAccount():
     return render_template("createAccount.html")
 
 
-@app.route("/room1")
-def room1():
+@app.get("/room1", defaults={"room_id": 1}, endpoint="room1")
+@app.get("/room2", defaults={"room_id": 2}, endpoint="room2")
+@app.get("/room3", defaults={"room_id": 3}, endpoint="room3")
+def view_room(room_id):
     if "ID" not in session:
         log_activity("accessFailed", outcome="failed")
         return redirect(url_for("login"))
 
-    user_id = session["ID"]
-    room_id = 1
+    db = visit_database()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        user = db.execute("SELECT name FROM user WHERE ID = ?", (session["ID"],)).fetchone()
+        if user is None:
+            abort(401)
+        if not db.execute("SELECT 1 FROM rooms WHERE room_id = ?", (room_id,)).fetchone():
+            abort(404)
+        token = open_visit(db, room_id)
+        room = db.execute(
+            "SELECT room_name, max_capacity, current_capacity, description FROM rooms WHERE room_id = ?",
+            (room_id,),
+        ).fetchone()
 
-    db = get_db()
-    cursor = db.cursor()
-
-    cursor.execute("select name from user where ID = ?", (user_id,))
-    Nameresult = cursor.fetchone()
-    name = Nameresult[0]
-
-    cursor.execute(
-        "select room_name, max_capacity, current_capacity, description from rooms where room_id = ?",
-        (room_id,),
-    )
-    room_result = cursor.fetchone()
-    room_name = room_result[0]
-    room_Maxcapacity = room_result[1]
-    room_current_capacity = room_result[2]
-    room_description = room_result[3]
-
-    log_activity("EnterRoom1", outcome="success")
-
-    cursor.close()
     return render_template(
-        "room1.html",
-        name=name,
-        room_name=room_name,
-        room_Maxcapacity=room_Maxcapacity,
-        room_current_capacity=room_current_capacity,
-        room_description=room_description,
-        role=session["role"],
-    )
-
-
-@app.route("/room2")
-def room2():
-    if "ID" not in session:
-        log_activity("accessFailed", outcome="failed")
-        return redirect(url_for("login"))
-
-    user_id = session["ID"]
-    room_id = 2
-
-    db = get_db()
-    cursor = db.cursor()
-
-    cursor.execute("select name from user where ID = ?", (user_id,))
-    Nameresult = cursor.fetchone()
-    name = Nameresult[0]
-
-    cursor.execute(
-        "select room_name, max_capacity, current_capacity, description from rooms where room_id = ?",
-        (room_id,),
-    )
-    room_result = cursor.fetchone()
-    room_name = room_result[0]
-    room_Maxcapacity = room_result[1]
-    room_current_capacity = room_result[2]
-    room_description = room_result[3]
-
-    log_activity("EnterRoom2", outcome="success")
-
-    cursor.close()
-    return render_template(
-        "room2.html",
-        name=name,
-        room_name=room_name,
-        room_Maxcapacity=room_Maxcapacity,
-        room_current_capacity=room_current_capacity,
-        room_description=room_description,
-        role=session["role"],
-    )
-
-
-@app.route("/room3")
-def room3():
-    if "ID" not in session:
-        log_activity("accessFailed", outcome="failed")
-        return redirect(url_for("login"))
-
-    user_id = session["ID"]
-    room_id = 3
-
-    db = get_db()
-    cursor = db.cursor()
-
-    cursor.execute("select name from user where ID = ?", (user_id,))
-    Nameresult = cursor.fetchone()
-    name = Nameresult[0]
-
-    cursor.execute(
-        "select room_name, max_capacity, current_capacity, description from rooms where room_id = ?",
-        (room_id,),
-    )
-    room_result = cursor.fetchone()
-    room_name = room_result[0]
-    room_Maxcapacity = room_result[1]
-    room_current_capacity = room_result[2]
-    room_description = room_result[3]
-
-    log_activity("EnterRoom3", outcome="success")
-
-    cursor.close()
-    return render_template(
-        "room3.html",
-        name=name,
-        room_name=room_name,
-        room_Maxcapacity=room_Maxcapacity,
-        room_current_capacity=room_current_capacity,
-        room_description=room_description,
-        role=session["role"],
+        f"room{room_id}.html", name=user[0], room_name=room[0], room_Maxcapacity=room[1],
+        room_current_capacity=room[2], room_description=room[3], role=session["role"],
+        visit_token=token, exit_url=url_for(("logPageExit", "logPageExit2", "logPageExit3")[room_id - 1]),
     )
 
 
@@ -582,33 +476,16 @@ def log():
         log_activity("accessFailed", outcome="failed")
         return redirect(url_for("login"))
 
-    db = get_db()
-
-    # Only current administrators can view logs
-    admin = db.execute(
-        "SELECT role FROM user WHERE ID = ?", (session["ID"],)
-    ).fetchone()
-
-    if not admin or admin[0] != "admin":
-        log_activity("accessFailed", outcome="failed")
-        return "Access denied", 403
-    
-    log_activity("EnterLog", outcome="success")
-
-    user_id = session["ID"]
-
-    cursor = db.cursor()
-
-    cursor.execute("select name from user where ID = ?", (user_id,))
-    Nameresult = cursor.fetchone()
-    name = Nameresult[0]
-
-    cursor.execute("""select * from audit_logs""")
-    logs = cursor.fetchall()
-
-    cursor.close()
-
-    return render_template("log.html", logs=logs)
+    db = visit_database()
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        admin = db.execute("SELECT role FROM user WHERE ID = ?", (session["ID"],)).fetchone()
+        if not admin or admin[0] != "admin":
+            write_audit(db, "accessFailed", outcome="failed")
+            return "Access denied", 403
+        token = open_visit(db, None)
+        logs = db.execute("SELECT * FROM audit_logs").fetchall()
+    return render_template("log.html", logs=logs, visit_token=token, exit_url=url_for("logPageExit4"))
 
 
 @app.route("/manageUsers", methods=["GET", "POST"])
@@ -676,6 +553,7 @@ def manage_users():
 
 @app.route("/logout")
 def logout():
+    leave_current_page()
     log_activity("logout", outcome="success")
     session.clear()
     return redirect(url_for("login"))
