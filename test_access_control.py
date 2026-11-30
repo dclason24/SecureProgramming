@@ -64,23 +64,25 @@ class GalleryAccessTests(unittest.TestCase):
             self.assertEqual(session["role"], "guest")
 
     def test_wrong_or_empty_password_leaves_visitor_signed_out(self):
-        for password in ("incorrect-password", ""):
+        for password, expected_status in (("incorrect-password", 200), ("", 400)):
             with self.subTest(empty_password=(password == "")):
                 client = gallery.app.test_client()
                 response = client.post(
                     "/login", data={"email": "test-guest", "password": password},
                     follow_redirects=True,
                 )
-                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.status_code, expected_status)
                 with client.session_transaction() as session:
                     self.assertNotIn("ID", session)
                     self.assertNotIn("role", session)
 
     def test_missing_password_field_returns_bad_request(self):
-        response = self.client.post("/login", data={"email": "test-guest"})
-        self.assertEqual(response.status_code, 400)
-        with self.client.session_transaction() as session:
-            self.assertNotIn("ID", session)
+        for username in ("test-guest", "unknown-guest"):
+            with self.subTest(username=username):
+                response = self.client.post("/login", data={"email": username})
+                self.assertEqual(response.status_code, 400)
+                with self.client.session_transaction() as session:
+                    self.assertNotIn("ID", session)
 
 
 if __name__ == "__main__":
