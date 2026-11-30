@@ -45,15 +45,6 @@
         </table>
 
     </div>
+    {% include "visit_exit.html" %}
 </body>
- <script>
-    window.addEventListener('pagehide', function() {
-
-        navigator.sendBeacon(
-            "{{ url_for('logPageExit4') }}",
-        );
-
-    });
-</script>
 </html>
-

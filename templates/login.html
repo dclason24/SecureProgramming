@@ -26,7 +26,7 @@
                 {% with messages = get_flashed_messages() %}
                     {% if messages %}
                         {% for message in messages %}
-                            <p class="error-message">{{ message }}</p>
+                            <p class="error-message show">{{ message }}</p>
                         {% endfor %}
                     {% endif %}
                 {% endwith %}
@@ -70,6 +70,11 @@
                     <span class="btn-loader"></span>
                 </button>
             </form>
+            
+            {% if lockout_remaining > 0 %}
+                <p class="error-message show">
+                </p>
+            {% endif %}
 
             <div class="signup-link">
                 <p>Don't have an account? <a href="{{ url_for('createAccount') }}">Create one</a></p>
@@ -83,6 +88,5 @@
         </div>
     </div>
 
-    <script src="script.js"></script>
 </body>
 </html>
