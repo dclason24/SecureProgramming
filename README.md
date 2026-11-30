@@ -27,8 +27,23 @@
 - Parameterized database queries
 - Secret key stored in an environment file
 - Flask debug mode disabled
+
+# Project Purpose
+Create a secure art gallery with admin, guest, employee, and not signed in guest functionality. 
+
+# Team Members
+Danielle Clason and Melanie Waddle
+
+# Technology Stack
+Python, Flask, SQLite
+
+# Architecure 
+
+HTML -> FLASK -> SQLite DB
+
 # SecureProgramming
 Repository for BIBIFI
 
 
 how to run: in terminal type 'python3 app.py' and open link that it gives you
+

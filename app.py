@@ -278,6 +278,9 @@ def login():
             log_activity("unrecognizedRoleLogin", outcome="failed")
             return "Role not recognized."
 
+    if password == "":
+        return "Password Empty", 400
+
     # incorrect password: increment this account's failed attempts.
     failed_attempts += 1
 
